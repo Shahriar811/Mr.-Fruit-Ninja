@@ -1,0 +1,52 @@
+============================================
+   HOW TO LAUNCH FRUIT NINJA (Hand Tracked)
+============================================
+
+STEP 1: Install Python (if not already installed)
+-------------------------------------------------
+Download Python 3.10+ from https://www.python.org/downloads/
+Make sure to check "Add Python to PATH" during installation.
+
+
+STEP 2: Install Dependencies
+-----------------------------
+Open a terminal (Command Prompt or PowerShell) in this folder and run:
+
+    pip install -r requirements.txt
+
+This installs:
+  - pygame-ce    (game engine)
+  - opencv-python (webcam access)
+  - mediapipe     (hand tracking AI)
+  - numpy         (array processing)
+
+
+STEP 3: Run the Game
+---------------------
+In the same terminal, run:
+
+    python main.py
+
+
+============================================
+   CONTROLS
+============================================
+- Move your INDEX FINGER in front of the camera to slice fruits
+- If no camera is detected, use your MOUSE (hold left click to slice)
+- Press F11 for fullscreen
+- Press ESC to quit
+
+============================================
+   GAME FLOW
+============================================
+1. Menu Screen  ->  Show your hand (or move mouse) to proceed
+2. Time Select  ->  Hover over 10s, 20s, or 30s to pick game duration
+3. Playing      ->  Slice fruits, avoid bombs, beat the clock!
+4. Game Over    ->  Show your hand again to play another round
+
+============================================
+   TROUBLESHOOTING
+============================================
+- "No camera detected" -> The game will still work with mouse input.
+- If pip fails, try: python -m pip install -r requirements.txt
+- On some systems use "python3" instead of "python".

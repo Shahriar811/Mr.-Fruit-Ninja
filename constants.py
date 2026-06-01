@@ -14,8 +14,8 @@ WINDOW_TITLE = "🍉 Fruit Ninja — Hand Tracked"
 # Physics
 # ──────────────────────────────────────────────
 GRAVITY = 0.35                    # pixels/frame² downward
-FRUIT_MIN_VY = -16.0              # minimum upward launch speed (negative = up)
-FRUIT_MAX_VY = -12.0              # maximum upward launch speed
+FRUIT_MIN_VY = 1.0                # minimum downward fall speed (positive = down)
+FRUIT_MAX_VY = 4.0                # maximum downward fall speed
 FRUIT_MIN_VX = -4.0               # horizontal speed range
 FRUIT_MAX_VX = 4.0
 FRUIT_ROTATION_SPEED_MIN = -5.0   # degrees/frame

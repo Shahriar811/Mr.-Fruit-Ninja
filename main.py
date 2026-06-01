@@ -34,7 +34,7 @@ def main():
         print("[main] No camera - using mouse input.")
 
     # ── Initialize Game ────────────────────────────────────────
-    game = Game(screen)
+    game = Game(screen, tracker, use_mouse)
 
     # ── Fullscreen toggle state ────────────────────────────────
     fullscreen = False

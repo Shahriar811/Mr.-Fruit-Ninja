@@ -24,6 +24,7 @@ from constants import (
     HUD_COLOR, HUD_COMBO_COLOR, HUD_HEART_COLOR, HUD_HEART_LOST_COLOR,
     TITLE_FONT_SIZE, SUBTITLE_FONT_SIZE, GAMEOVER_FONT_SIZE,
 )
+import numpy as np
 from fruit import Fruit, FruitHalf, Bomb, create_fruit_halves
 from particles import ParticleSystem
 from blade_trail import BladeTrail
@@ -33,16 +34,19 @@ from sounds import SoundManager
 
 # Game states
 STATE_MENU = 0
-STATE_PLAYING = 1
-STATE_GAME_OVER = 2
+STATE_TIME_SELECT = 1
+STATE_PLAYING = 2
+STATE_GAME_OVER = 3
 
 
 class Game:
     """Core game manager."""
 
-    def __init__(self, screen: pygame.Surface):
+    def __init__(self, screen: pygame.Surface, tracker=None, use_mouse: bool = True):
         self.screen = screen
         self.state = STATE_MENU
+        self.tracker = tracker
+        self.use_mouse = use_mouse
 
         # Create a render surface (we blit this with shake offset)
         self.render_surface = pygame.Surface(
@@ -58,12 +62,18 @@ class Game:
         # Background surface (gradient, pre-rendered)
         self.bg_surface = self._create_gradient_bg()
 
+        # Camera background surface (cached)
+        self._camera_surface = None
+
         # Fonts
         self.font = pygame.font.SysFont("Segoe UI", HUD_FONT_SIZE, bold=True)
         self.combo_font = pygame.font.SysFont("Segoe UI", HUD_COMBO_FONT_SIZE, bold=True)
         self.title_font = pygame.font.SysFont("Segoe UI", TITLE_FONT_SIZE, bold=True)
         self.subtitle_font = pygame.font.SysFont("Segoe UI", SUBTITLE_FONT_SIZE)
         self.gameover_font = pygame.font.SysFont("Segoe UI", GAMEOVER_FONT_SIZE, bold=True)
+        self.timer_font = pygame.font.SysFont("Segoe UI", 72, bold=True)
+        self.time_option_font = pygame.font.SysFont("Segoe UI", 48, bold=True)
+        self.time_label_font = pygame.font.SysFont("Segoe UI", 28)
 
         # Game state
         self.score = 0
@@ -73,6 +83,15 @@ class Game:
         self.last_slice_time = 0.0
         self.game_start_time = 0.0
         self.game_over_time = 0.0
+
+        # Timer settings
+        self.game_duration = 30  # default 30 seconds
+        self.time_remaining = 0.0
+        self.time_options = [10, 20, 30]
+        self.selected_time_index = 2  # default to 30s
+        self._time_btn_rects = []  # clickable regions for time buttons
+        self._time_hover_index = -1  # which button is hovered
+        self._time_select_entered = 0.0  # when we entered time select
 
         # Fruit lists
         self.fruits: list[Fruit] = []
@@ -106,13 +125,14 @@ class Game:
         return surf
 
     def start_game(self):
-        """Transition from menu to playing."""
+        """Transition from time select to playing."""
         self.state = STATE_PLAYING
         self.score = 0
         self.lives = MAX_LIVES
         self.combo = 0
         self.last_slice_time = 0.0
         self.game_start_time = time.time()
+        self.time_remaining = self.game_duration
         self.fruits.clear()
         self.fruit_halves.clear()
         self.particles.particles.clear()
@@ -166,6 +186,8 @@ class Game:
 
         if self.state == STATE_MENU:
             self._update_menu(dt)
+        elif self.state == STATE_TIME_SELECT:
+            self._update_time_select(dt)
         elif self.state == STATE_PLAYING:
             self._update_playing(dt)
         elif self.state == STATE_GAME_OVER:
@@ -174,15 +196,54 @@ class Game:
     def _update_menu(self, dt: float):
         """Menu state: wait for hand to trigger start."""
         if self._hand_detected and time.time() - self._hand_detect_time > 1.0:
-            self.start_game()
+            self.state = STATE_TIME_SELECT
+            self._time_select_entered = time.time()
+            self._hand_detected = False
+            self._hand_detect_time = 0.0
+
+    def _update_time_select(self, dt: float):
+        """Time selection state: player hovers over a time option to select it."""
+        if self.finger_pos is None:
+            self._time_hover_index = -1
+            return
+
+        fx, fy = self.finger_pos
+        self._time_hover_index = -1
+
+        for i, rect in enumerate(self._time_btn_rects):
+            if rect.collidepoint(fx, fy):
+                self._time_hover_index = i
+                break
+
+        # If hovering on a button, select it and start after a brief dwell
+        if self._time_hover_index >= 0:
+            self.selected_time_index = self._time_hover_index
+            self.game_duration = self.time_options[self.selected_time_index]
+            # Start game after brief hover
+            if not hasattr(self, '_hover_start_time') or self._last_hover_index != self._time_hover_index:
+                self._hover_start_time = time.time()
+                self._last_hover_index = self._time_hover_index
+            elif time.time() - self._hover_start_time > 1.5:
+                self.start_game()
+        else:
+            self._hover_start_time = time.time()
+            self._last_hover_index = -1
 
     def _update_playing(self, dt: float):
         """Playing state: spawn fruits, check collisions, update score."""
         now = time.time()
         elapsed = now - self.game_start_time
 
-        # ── Difficulty ramp ──
-        difficulty = min(1.0, elapsed / SPAWN_RAMP_TIME)
+        # ── Timer countdown ──
+        self.time_remaining = max(0, self.game_duration - elapsed)
+        if self.time_remaining <= 0:
+            # Time's up — game over (not a death, just time ran out)
+            self.game_over()
+            return
+
+        # ── Difficulty ramp (scaled to game duration) ──
+        ramp_time = min(SPAWN_RAMP_TIME, self.game_duration * 2)
+        difficulty = min(1.0, elapsed / ramp_time)
         self.spawn_interval = SPAWN_INTERVAL_START + \
             (SPAWN_INTERVAL_MIN - SPAWN_INTERVAL_START) * difficulty
         max_batch = int(SPAWN_BATCH_MAX_START +
@@ -201,26 +262,12 @@ class Game:
         for fruit in self.fruits:
             fruit.update(dt)
 
-        # ── Check for missed fruits ──
-        missed_fruits = []
-        alive_fruits = []
+        # ── Check for missed fruits (just remove them, no life penalty in timed mode) ──
         for fruit in self.fruits:
             if not fruit.alive:
                 continue
             if fruit.y > MISS_ZONE_Y and fruit.vy > 0:
-                if not fruit.is_bomb:
-                    missed_fruits.append(fruit)
                 fruit.alive = False
-            else:
-                alive_fruits.append(fruit)
-
-        if missed_fruits:
-            for _ in missed_fruits:
-                self.lives -= 1
-                self.sounds.play_miss()
-            if self.lives <= 0:
-                self.game_over()
-                return
 
         self.fruits = [f for f in self.fruits if f.alive]
 
@@ -250,18 +297,14 @@ class Game:
             self.combo = 0
 
     def _spawn_fruit(self, bomb_chance: float):
-        """Spawn a single fruit from the bottom of the screen."""
-        # Random position along bottom
-        x = random.uniform(SCREEN_WIDTH * 0.15, SCREEN_WIDTH * 0.85)
-        y = SCREEN_HEIGHT + 50
+        """Spawn a single fruit from the top of the screen."""
+        # Random position along top
+        x = random.uniform(SCREEN_WIDTH * 0.10, SCREEN_WIDTH * 0.90)
+        y = -50
 
-        # Launch velocity
+        # Fall velocity (downward)
         vx = random.uniform(FRUIT_MIN_VX, FRUIT_MAX_VX)
         vy = random.uniform(FRUIT_MIN_VY, FRUIT_MAX_VY)
-
-        # Aim towards center somewhat
-        center_pull = (SCREEN_WIDTH / 2 - x) * 0.008
-        vx += center_pull
 
         if random.random() < bomb_chance:
             self.fruits.append(Bomb(x, y, vx, vy))
@@ -306,11 +349,12 @@ class Game:
         """Game over state: wait for hand gesture to restart."""
         if self._hand_detected:
             if time.time() - self.game_over_time > 2.0:
-                # Allow restart after 2 seconds
+                # Allow restart after 2 seconds — go to time select
                 if self.finger_pos:
                     self._hand_detected = False
                     self._hand_detect_time = 0.0
-                    self.start_game()
+                    self.state = STATE_TIME_SELECT
+                    self._time_select_entered = time.time()
 
     def draw(self):
         """Render everything to the screen."""
@@ -322,9 +366,14 @@ class Game:
 
         if self.state == STATE_MENU:
             self._draw_menu(surf)
+        elif self.state == STATE_TIME_SELECT:
+            self._draw_camera_bg(surf)
+            self._draw_time_select(surf)
         elif self.state == STATE_PLAYING:
+            self._draw_camera_bg(surf)
             self._draw_playing(surf, shake_offset)
         elif self.state == STATE_GAME_OVER:
+            self._draw_camera_bg(surf)
             self._draw_game_over(surf, shake_offset)
 
         # Flash overlay (bomb hit)
@@ -390,6 +439,119 @@ class Game:
         # Draw blade trail on menu too
         self.blade_trail.draw(surf)
 
+    def _draw_camera_bg(self, surf: pygame.Surface):
+        """Draw the webcam feed as the background with a dark overlay."""
+        frame = None
+        if self.tracker and not self.use_mouse:
+            frame = self.tracker.get_frame()
+
+        if frame is not None:
+            try:
+                # frame is RGB numpy array (h, w, 3)
+                # Transpose from (h, w, 3) to pygame surface
+                cam_surf = pygame.surfarray.make_surface(
+                    np.transpose(frame, (1, 0, 2))
+                )
+                # Scale to screen size
+                cam_surf = pygame.transform.scale(
+                    cam_surf, (SCREEN_WIDTH, SCREEN_HEIGHT)
+                )
+                surf.blit(cam_surf, (0, 0))
+                self._camera_surface = cam_surf
+            except Exception:
+                surf.blit(self.bg_surface, (0, 0))
+        elif self._camera_surface is not None:
+            # Use last known frame
+            surf.blit(self._camera_surface, (0, 0))
+        else:
+            surf.blit(self.bg_surface, (0, 0))
+
+        # Dark semi-transparent overlay so game elements are visible
+        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 120))
+        surf.blit(overlay, (0, 0))
+
+    def _draw_time_select(self, surf: pygame.Surface):
+        """Draw the time selection screen."""
+        # Title
+        title = self.title_font.render("SELECT TIME", True, (255, 220, 80))
+        title_rect = title.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 4))
+        surf.blit(title, title_rect)
+
+        # Subtitle
+        sub = self.subtitle_font.render(
+            "Hover over a time to select and start", True, (200, 200, 255)
+        )
+        pulse = int(128 + 127 * math.sin(self._menu_pulse * 1.5))
+        sub.set_alpha(pulse)
+        sub_rect = sub.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 4 + 70))
+        surf.blit(sub, sub_rect)
+
+        # Time option buttons
+        btn_width = 200
+        btn_height = 120
+        gap = 60
+        total_width = len(self.time_options) * btn_width + (len(self.time_options) - 1) * gap
+        start_x = (SCREEN_WIDTH - total_width) // 2
+        btn_y = SCREEN_HEIGHT // 2 - btn_height // 2 + 20
+
+        self._time_btn_rects = []
+
+        for i, t in enumerate(self.time_options):
+            bx = start_x + i * (btn_width + gap)
+            rect = pygame.Rect(bx, btn_y, btn_width, btn_height)
+            self._time_btn_rects.append(rect)
+
+            is_hover = (i == self._time_hover_index)
+            is_selected = (i == self.selected_time_index)
+
+            # Button background with glassmorphism
+            btn_surf = pygame.Surface((btn_width, btn_height), pygame.SRCALPHA)
+            if is_hover:
+                # Bright glow when hovered
+                btn_surf.fill((255, 220, 80, 60))
+                border_color = (255, 220, 80)
+                text_color = (255, 255, 255)
+                # Draw hover progress bar
+                if hasattr(self, '_hover_start_time') and self._last_hover_index == i:
+                    progress = min(1.0, (time.time() - self._hover_start_time) / 1.5)
+                    bar_width = int(btn_width * progress)
+                    pygame.draw.rect(btn_surf, (255, 220, 80, 100),
+                                     (0, btn_height - 8, bar_width, 8))
+            elif is_selected:
+                btn_surf.fill((100, 180, 255, 40))
+                border_color = (100, 180, 255)
+                text_color = (200, 220, 255)
+            else:
+                btn_surf.fill((255, 255, 255, 20))
+                border_color = (150, 150, 180)
+                text_color = (180, 180, 200)
+
+            surf.blit(btn_surf, rect)
+
+            # Border
+            pygame.draw.rect(surf, border_color, rect, 3, border_radius=15)
+
+            # Time text
+            time_text = self.time_option_font.render(f"{t}s", True, text_color)
+            time_rect = time_text.get_rect(center=(rect.centerx, rect.centery - 10))
+            surf.blit(time_text, time_rect)
+
+            # Label
+            label = self.time_label_font.render("seconds", True,
+                                                (*text_color[:3],))
+            label_rect = label.get_rect(center=(rect.centerx, rect.centery + 30))
+            surf.blit(label, label_rect)
+
+        # Finger cursor indicator
+        if self.finger_pos:
+            fx, fy = int(self.finger_pos[0]), int(self.finger_pos[1])
+            pygame.draw.circle(surf, (255, 255, 255, 180), (fx, fy), 15, 3)
+            pygame.draw.circle(surf, (255, 220, 80, 100), (fx, fy), 8)
+
+        # Blade trail
+        self.blade_trail.draw(surf)
+
     def _draw_playing(self, surf: pygame.Surface, offset: tuple):
         """Draw the playing state."""
         # Fruit halves (behind active fruits)
@@ -414,6 +576,50 @@ class Game:
         # Score (top-left)
         score_text = self.font.render(f"Score: {self.score}", True, HUD_COLOR)
         surf.blit(score_text, (20, 15))
+
+        # Timer (top-center)
+        secs = int(self.time_remaining)
+        frac = self.time_remaining - secs
+
+        # Timer color changes as time runs out
+        if self.time_remaining <= 5:
+            # Red pulsing when low
+            pulse = 0.5 + 0.5 * math.sin(time.time() * 8)
+            timer_color = (255, int(60 * pulse), int(60 * pulse))
+            timer_scale = 1.0 + 0.08 * math.sin(time.time() * 8)
+        elif self.time_remaining <= 10:
+            timer_color = (255, 200, 50)
+            timer_scale = 1.0
+        else:
+            timer_color = (255, 255, 255)
+            timer_scale = 1.0
+
+        timer_str = f"{secs}"
+        timer_surf = self.timer_font.render(timer_str, True, timer_color)
+        if timer_scale != 1.0:
+            w = int(timer_surf.get_width() * timer_scale)
+            h = int(timer_surf.get_height() * timer_scale)
+            timer_surf = pygame.transform.scale(timer_surf, (w, h))
+        timer_rect = timer_surf.get_rect(center=(SCREEN_WIDTH // 2, 40))
+        surf.blit(timer_surf, timer_rect)
+
+        # Timer bar underneath
+        bar_width = 200
+        bar_height = 6
+        bar_x = SCREEN_WIDTH // 2 - bar_width // 2
+        bar_y = 75
+        fill_ratio = self.time_remaining / self.game_duration
+        pygame.draw.rect(surf, (50, 50, 70), (bar_x, bar_y, bar_width, bar_height),
+                         border_radius=3)
+        fill_w = int(bar_width * fill_ratio)
+        if fill_ratio > 0.5:
+            bar_color = (80, 220, 120)
+        elif fill_ratio > 0.2:
+            bar_color = (255, 200, 50)
+        else:
+            bar_color = (255, 60, 60)
+        pygame.draw.rect(surf, bar_color, (bar_x, bar_y, fill_w, bar_height),
+                         border_radius=3)
 
         # Lives (top-right) — heart icons
         heart_x_start = SCREEN_WIDTH - 30

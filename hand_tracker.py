@@ -51,6 +51,7 @@ class HandTracker:
         self._camera_available = False
         self._lock = threading.Lock()
         self._last_position = None
+        self._last_frame = None  # latest camera frame (BGR numpy array)
 
     def start(self) -> bool:
         """Start the hand tracking thread. Returns True if camera is available."""
@@ -103,8 +104,15 @@ class HandTracker:
                 time.sleep(0.01)
                 continue
 
+            # Mirror the frame horizontally so it feels like a mirror
+            frame = cv2.flip(frame, 1)
+
             # Convert BGR → RGB
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+            # Store the latest frame for rendering
+            with self._lock:
+                self._last_frame = rgb_frame
 
             # Create MediaPipe Image
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
@@ -121,8 +129,8 @@ class HandTracker:
                 # Landmark 8 = INDEX_FINGER_TIP
                 tip = hand[8]
 
-                # Mirror X so movement feels natural (webcam is mirrored)
-                x = (1.0 - tip.x) * SCREEN_WIDTH
+                # Since we already flipped the frame, use tip.x directly
+                x = tip.x * SCREEN_WIDTH
                 y = tip.y * SCREEN_HEIGHT
 
                 # Push to queue (non-blocking, drop old if full)
@@ -162,6 +170,14 @@ class HandTracker:
 
         with self._lock:
             return self._last_position
+
+    def get_frame(self):
+        """
+        Get the latest camera frame as an RGB numpy array.
+        Returns None if no frame is available.
+        """
+        with self._lock:
+            return self._last_frame
 
     def stop(self):
         """Stop the tracking thread."""
